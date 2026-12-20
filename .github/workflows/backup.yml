@@ -1,0 +1,33 @@
+# THE CODE BACKUP (owner, Dec 20, 2026; ProWorld project page claude/backup-plan.md).
+# On every push to main, and when started by hand, the whole repository with its history is sent as one file (a git bundle) to the
+# ProWorld backups bucket; the engine copies it to the owners' Google Drive every night. Restore: git clone <file>.bundle.
+# No key is stored here: the run proves who it is with GitHub's own signed token, and the ProWorld engine checks it
+# (coach-portal, functions/lib/codedrop.js). This file changes nothing in what the repository does.
+name: Back up the code
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  id-token: write
+  contents: read
+jobs:
+  backup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Send the code to the ProWorld backup
+        run: |
+          set -euo pipefail
+          git bundle create "$RUNNER_TEMP/code.bundle" --all
+          git bundle verify "$RUNNER_TEMP/code.bundle"
+          TOKEN=$(curl -sS -H "Authorization: bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=proworld-backup" | python3 -c "import sys,json;print(json.load(sys.stdin)['value'])")
+          echo "::add-mask::$TOKEN"
+          START=$(curl -sS --fail-with-body -X POST "https://proworld-coach-portal.web.app/api/backup/code/start" -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" -d '{}')
+          UPLOAD=$(printf '%s' "$START" | python3 -c "import sys,json;print(json.load(sys.stdin)['upload'])")
+          FILE=$(printf '%s' "$START" | python3 -c "import sys,json;print(json.load(sys.stdin)['file'])")
+          echo "::add-mask::$UPLOAD"
+          curl -sS --fail-with-body -X PUT "$UPLOAD" -H "Content-Type: application/octet-stream" --data-binary "@$RUNNER_TEMP/code.bundle" -o /dev/null
+          echo "Code backup written: $FILE ($(du -h "$RUNNER_TEMP/code.bundle" | cut -f1))"
